@@ -20,7 +20,7 @@ filter_accelerometer_noise_variance: [5e-2, 5e-2, 5e-2]
 filter_gyro_white_noise_intensity: [5e-4, 5e-4, 5e-4]
 filter_accelerometer_white_noise_intensity: [5e-4, 5e-4, 5e-4]
 # unscented transform parameters for the UKF and URTSS
-ukf_alpha: 1.0 # spread of the sigma points around the mean
+ukf_alpha: 0.3 # spread of the sigma points, +-1.2 sigma over the 15 error states. At 1.0 the yaw sigma points of a poor prior reach past pi and wrap
 ukf_beta: 2.0 # prior knowledge of the distribution, 2 is optimal for gaussians
 ukf_kappa: 0.0 # secondary scaling
 # the estimators to run: EKF with ERTS, UKF with URTSS and IEKF with IEKS, the IEKF and IEKS with these Levenberg Marquardt parameters

@@ -348,7 +348,7 @@ void run_strapdown_ins_3d_estimators(const YAML::Node &config,
     } else if (name == "ukf") {
       // the unscented transform works on the error state, so on the covariance
       const TransformConfig transform_config{
-          .alpha = config["ukf_alpha"].as<double>(1.0),
+          .alpha = config["ukf_alpha"].as<double>(0.3),
           .beta = config["ukf_beta"].as<double>(2.0),
           .kappa = config["ukf_kappa"].as<double>(0.0),
           .dimension = static_cast<int>(filter_config.P_prior.rows())};
