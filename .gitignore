@@ -99,3 +99,7 @@ results/INS2D*/*/*/monte_carlo/summary.npy
 !results/INS2D*/*/*/monte_carlo/*/figures/
 !results/INS2D*/*/*/monte_carlo/*/data/
 results/INS2D*/*/*/monte_carlo/*/summary.npy
+
+# 3D INS Monte Carlo: keep stats and the per-run table, the summaries are rebuilt by the script
+results/INS3D/*/*/*/monte_carlo/summary.npy
+results/INS3D/*/*/*/monte_carlo/*/*/summary.npy
