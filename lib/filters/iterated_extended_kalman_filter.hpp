@@ -76,7 +76,7 @@ private:
               const MeasurementModel &measurement_model) const;
 
   std::shared_ptr<const MotionModel> motion_model_;
-  const LevenbergMarquardtConfig &lm_config;
+  const LevenbergMarquardtConfig lm_config;
 };
 
 #endif
