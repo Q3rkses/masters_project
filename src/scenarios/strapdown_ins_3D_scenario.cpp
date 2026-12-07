@@ -52,49 +52,63 @@ INS3DConfig read_ins_3d_config(const YAML::Node &config, const std::string &pref
 // of the attitude and the DVL reports velocity in the body frame, so those two
 // are nonlinear, z_k = h(x_k) + v_k with v_k ~ N(0, R). The order of the
 // sensors decides the order their noise and schedules are drawn in.
+// Each sensor's noise is drawn with <name>_noise_variance. The filter's R is
+// filter_<name>_noise_variance when the config gives it, for a deliberate
+// mismatch, and the true value otherwise.
 std::vector<Sensor> build_sensors(const YAML::Node &config) {
   std::vector<Sensor> sensors;
+  auto filter_key = [&](const std::string &key) {
+    return config["filter_" + key] ? config["filter_" + key] : config[key];
+  };
 
   const double gnss_r = config["gnss_noise_variance"].as<double>();
-  const Eigen::MatrixXd gnss_R = gnss_r * Eigen::MatrixXd::Identity(3, 3);
-  sensors.push_back(Sensor{"gnss",
-                           std::make_shared<GNSS3DMeasurementModel>(
-                               GNSS3DConfig{.position_noise = gnss_R}),
-                           gnss_R,
-                           {},
-                           {}});
+  const double gnss_r_filter = filter_key("gnss_noise_variance").as<double>();
+  sensors.push_back(
+      Sensor{"gnss",
+             std::make_shared<GNSS3DMeasurementModel>(GNSS3DConfig{
+                 .position_noise =
+                     gnss_r_filter * Eigen::MatrixXd::Identity(3, 3)}),
+             gnss_r * Eigen::MatrixXd::Identity(3, 3),
+             {},
+             {}});
 
   // the magnetometer reports the yaw of the attitude
   const double heading_variance =
       config["magnetometer_noise_variance"].as<double>();
+  const double heading_variance_filter =
+      filter_key("magnetometer_noise_variance").as<double>();
   sensors.push_back(Sensor{
       "magnetometer",
-      std::make_shared<Magnetometer3DMeasurementModel>(
-          Magnetometer3DConfig{.heading_noise_variance = heading_variance}),
+      std::make_shared<Magnetometer3DMeasurementModel>(Magnetometer3DConfig{
+          .heading_noise_variance = heading_variance_filter}),
       Eigen::MatrixXd::Constant(1, 1, heading_variance),
       {},
       {}});
 
   // the DVL reports body-frame velocity
   const Eigen::VectorXd dvl_r = read_vector(config["dvl_noise_variance"]);
-  const Eigen::MatrixXd dvl_R = Eigen::MatrixXd(dvl_r.asDiagonal());
+  const Eigen::VectorXd dvl_r_filter =
+      read_vector(filter_key("dvl_noise_variance"));
   sensors.push_back(Sensor{"dvl",
-                           std::make_shared<DVL3DMeasurementModel>(
-                               DVL3DConfig{.velocity_noise = dvl_R}),
-                           dvl_R,
+                           std::make_shared<DVL3DMeasurementModel>(DVL3DConfig{
+                               .velocity_noise =
+                                   Eigen::MatrixXd(dvl_r_filter.asDiagonal())}),
+                           Eigen::MatrixXd(dvl_r.asDiagonal()),
                            {},
                            {}});
 
   // the altimeter reports the vertical position
   const double altimeter_variance =
       config["altimeter_noise_variance"].as<double>();
-  sensors.push_back(
-      Sensor{"altimeter",
-             std::make_shared<AltimeterMeasurementModel>(
-                 AltimeterConfig{.z_noise_variance = altimeter_variance}),
-             Eigen::MatrixXd::Constant(1, 1, altimeter_variance),
-             {},
-             {}});
+  const double altimeter_variance_filter =
+      filter_key("altimeter_noise_variance").as<double>();
+  sensors.push_back(Sensor{
+      "altimeter",
+      std::make_shared<AltimeterMeasurementModel>(
+          AltimeterConfig{.z_noise_variance = altimeter_variance_filter}),
+      Eigen::MatrixXd::Constant(1, 1, altimeter_variance),
+      {},
+      {}});
 
   return sensors;
 }
@@ -103,13 +117,45 @@ std::vector<Sensor> build_sensors(const YAML::Node &config) {
 struct SimulatedData {
   TruthResult truth_result;
   std::vector<Input> inputs;
+  Eigen::VectorXd x_true_initial; // the true state at the first timestep
 };
 
+// The ideal reading of step k, the specific force and the angular rate in the
+// body frame averaged over [t_k, t_k + dt], which is what the delta-velocity
+// and delta-angle of a real IMU give. The motion model holds the reading
+// constant over the step, so a reading sampled at t_k alone is off by up to
+// dt times the jump wherever the turn rate steps, at every straight-arc
+// transition of the path, which is many times the noise of a navigation-grade
+// gyro.
+constexpr int imu_subsamples = 20;
+
+Eigen::VectorXd averaged_ideal_reading(const Trajectory3D &trajectory,
+                                       const double t, const double dt,
+                                       const Eigen::Vector3d &gravity) {
+  Eigen::Vector3d specific_force = Eigen::Vector3d::Zero();
+  Eigen::Vector3d angular_rate = Eigen::Vector3d::Zero();
+  for (int i = 0; i < imu_subsamples; i++) {
+    const PathSample3D sample =
+        trajectory.sample(t + (i + 0.5) * dt / imu_subsamples);
+    // the IMU measures specific force in the body frame, not the nav frame
+    specific_force += sample.attitude.toRotationMatrix().transpose() *
+                      (sample.acceleration - gravity);
+    angular_rate += sample.angular_rate;
+  }
+  Eigen::VectorXd reading(6);
+  reading << specific_force / imu_subsamples, angular_rate / imu_subsamples;
+  return reading;
+}
+
 // Follows the configured 3D path and simulates the IMU biases and noise and
-// the sensor noise around it. The measurement of every sensor is stored in the
-// sensor, for every step whether or not the sensor fires there. The order the
-// random series are drawn in decides the data a seed gives: the IMU series
-// first, then the noise of each sensor in order.
+// the sensor noise around it. Step k takes the state from t_k to t_{k+1}: its
+// IMU reading covers that interval, and the truth and the measurements stored
+// for it are those at t_{k+1}, where the filter's estimate of step k is after
+// the prediction with that reading. The prior is at t_0. The measurement of
+// every sensor is stored in the sensor, for every step whether or not the
+// sensor fires there. The order the random series are drawn in decides the
+// data a seed gives: the IMU series first, then the noise of each sensor in
+// order.
 SimulatedData simulate_truth_and_imu(const YAML::Node &config,
                                      std::mt19937_64 &rng, const int timesteps,
                                      const INS3DConfig &ins_config,
@@ -152,11 +198,13 @@ SimulatedData simulate_truth_and_imu(const YAML::Node &config,
   GaussianWhiteNoise accelerometer_white_noise(
       accelerometer_white_measurement_noise_config);
   GaussianWhiteNoise gyro_white_noise(gyro_white_measurement_noise_config);
-  // each of these is simulated for the whole run up front, one entry per k
+  // each of these is simulated for the whole run up front, one entry per k.
+  // The biases are states, so they have one entry more, entry k is the bias
+  // at t_k
   const std::vector<Eigen::VectorXd> accelerometer_bias_series =
-      accelerometer_gauss_markov.simulate(timesteps);
+      accelerometer_gauss_markov.simulate(timesteps + 1);
   const std::vector<Eigen::VectorXd> gyro_bias_series =
-      gyro_gauss_markov.simulate(timesteps);
+      gyro_gauss_markov.simulate(timesteps + 1);
   const std::vector<Eigen::VectorXd> accelerometer_white_series =
       accelerometer_white_noise.simulate(timesteps);
   const std::vector<Eigen::VectorXd> gyro_white_series =
@@ -179,30 +227,30 @@ SimulatedData simulate_truth_and_imu(const YAML::Node &config,
     sensor.measurements.reserve(timesteps);
   }
 
-  for (int k = 0; k < timesteps; k++) {
-    const PathSample3D sample = trajectory.sample(k * ins_config.dt);
-
-    const Eigen::Quaterniond &attitude = sample.attitude;
-
-    // the IMU measures specific force in the body frame, not the nav frame
-    const Eigen::Vector3d specific_force_body =
-        attitude.toRotationMatrix().transpose() *
-        (sample.acceleration - ins_config.gravity);
-
+  // the true state at t_j, the path there and the biases of entry j
+  auto true_state = [&](const int j) {
+    const PathSample3D sample = trajectory.sample(j * ins_config.dt);
     Eigen::VectorXd x_true(16);
-    x_true << sample.position, sample.velocity, quaternion_to_vector(attitude),
-        accelerometer_bias_series[k], gyro_bias_series[k];
+    x_true << sample.position, sample.velocity,
+        quaternion_to_vector(sample.attitude), accelerometer_bias_series[j],
+        gyro_bias_series[j];
+    return x_true;
+  };
 
-    // reading = ideal + true bias + white noise
-    const Eigen::Vector3d accelerometer_reading = specific_force_body +
-                                                  accelerometer_bias_series[k] +
-                                                  accelerometer_white_series[k];
-    const Eigen::Vector3d gyro_reading =
-        sample.angular_rate + gyro_bias_series[k] + gyro_white_series[k];
+  const Eigen::VectorXd x_true_initial = true_state(0);
+  for (int k = 0; k < timesteps; k++) {
+    // reading = ideal over [t_k, t_{k+1}] + the bias at t_k + white noise.
+    // The bias at t_k is the one the motion model holds over the step
+    const Eigen::VectorXd ideal = averaged_ideal_reading(
+        trajectory, k * ins_config.dt, ins_config.dt, ins_config.gravity);
     Eigen::VectorXd reading_vector(6);
-    reading_vector << accelerometer_reading, gyro_reading;
+    reading_vector << ideal.head<3>() + accelerometer_bias_series[k] +
+                          accelerometer_white_series[k],
+        ideal.tail<3>() + gyro_bias_series[k] + gyro_white_series[k];
     Input reading(reading_vector);
 
+    // the state after the step, which the measurements of step k observe
+    const Eigen::VectorXd x_true = true_state(k + 1);
     for (std::size_t i = 0; i < sensors.size(); i++) {
       Eigen::VectorXd measurement = sensors[i].model->h(x_true, reading);
       sensors[i].measurements.push_back(sensors[i].model->composition_plus(
@@ -213,7 +261,8 @@ SimulatedData simulate_truth_and_imu(const YAML::Node &config,
     inputs.push_back(reading);
   }
 
-  return SimulatedData{std::move(truth_result), std::move(inputs)};
+  return SimulatedData{std::move(truth_result), std::move(inputs),
+                       std::move(x_true_initial)};
 }
 
 // A filter's run together with the smoother's run over it.
@@ -299,10 +348,28 @@ StrapdownINS3DScenario build_strapdown_ins_3d(const YAML::Node &config,
     sensors[i].due = schedules[i];
   }
 
+  // With draw_initial_error set, the prior mean is drawn around the true
+  // initial state, x_prior = x_true (+) L w with P0 = L L^T and w standard
+  // normal on the 15D error state, so the prior is honest as the consistency
+  // tests require, as in the 2D scenario. It is drawn last, so the truth, the
+  // IMU data and the schedules a seed gives do not depend on it. Without it the
+  // prior mean is x0 exactly, which the poor initialization cases use to place
+  // a deliberate, known error in the prior.
+  Eigen::VectorXd x_prior = x0;
+  if (config["draw_initial_error"].as<bool>(false)) {
+    std::normal_distribution<double> standard_normal(0.0, 1.0);
+    Eigen::VectorXd draw(p0.rows());
+    for (Eigen::Index i = 0; i < draw.size(); i++) {
+      draw(i) = standard_normal(rng);
+    }
+    x_prior = motion_model->composition_plus(simulated.x_true_initial,
+                                             p0.llt().matrixL() * draw);
+  }
+
   return StrapdownINS3DScenario{
-      FilterConfig{.x_prior = x0, .P_prior = p0, .motion_model = motion_model},
+      FilterConfig{.x_prior = x_prior, .P_prior = p0, .motion_model = motion_model},
       SmootherConfig{
-          .x_prior = x0, .P_prior = p0, .motion_model = motion_model},
+          .x_prior = x_prior, .P_prior = p0, .motion_model = motion_model},
       std::move(simulated), std::move(sensors)};
 }
 
@@ -368,7 +435,12 @@ void run_strapdown_ins_3d_estimators(const YAML::Node &config,
     } else if (name == "ieks") {
       const LevenbergMarquardtConfig lm_config = read_lm_config(config);
       IteratedExtendedKalmanFilter iekf(filter_config, lm_config);
-      IteratedExtendedKalmanSmoother ieks(smoother_config, lm_config);
+      // the smoother may stop at a looser step than the filter, its iterations
+      // each run over the whole trajectory
+      LevenbergMarquardtConfig smoother_lm_config = lm_config;
+      smoother_lm_config.step_tolerance =
+          config["smoother_step_tolerance"].as<double>(lm_config.step_tolerance);
+      IteratedExtendedKalmanSmoother ieks(smoother_config, smoother_lm_config);
       write_estimator_run(
           output_dir, "ieks_",
           run_estimator(iekf, ieks, filter_config, smoother_config, inputs,
