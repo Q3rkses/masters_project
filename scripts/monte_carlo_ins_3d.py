@@ -20,9 +20,12 @@ full 15-D error state.
 
 usage: monte_carlo_ins_3d.py [--skip-run] [--jobs N] [--runs N] case_dir [case_dir ...]
 
---runs N runs the seeds 22 up to 22 + N - 1 (default 21, so 22 to 42).
+--runs N runs the seeds 42 up to 42 + N - 1 (default 100, so 42 to 141). The executable is build/kalman_filtering_and_smoothing
+unless KF_EXECUTABLE names another, and the runs are written to a temporary folder
+under TMPDIR, which should be on disk: a run is 750 MB, times --jobs.
 """
 
+import os
 import re
 import subprocess
 import sys
@@ -34,9 +37,9 @@ import numpy as np
 from scipy.stats import chi2, t as student_t
 
 PROJECT = Path(__file__).resolve().parent.parent
-EXECUTABLE = PROJECT / "build" / "kalman_filtering_and_smoothing"
-FIRST_SEED = 22
-RUNS = 21
+EXECUTABLE = Path(os.environ.get("KF_EXECUTABLE", PROJECT / "build" / "kalman_filtering_and_smoothing"))
+FIRST_SEED = 42
+RUNS = 100  # seeds 42 up to and including 141
 
 STATE_DIM = 16
 ERROR_DIM = 15
@@ -156,10 +159,38 @@ def nis_of(path, dim):
     return np.einsum("ti,ti->t", nu, np.linalg.solve(S, nu[..., None])[..., 0])
 
 
+def reduce_run(result, inside):
+    """One estimator of one run, cut down to what the summary needs: the per-run
+    averages over time, and the per-timestep terms that are averaged over the runs.
+    Keeping whole runs instead would take 55 MB each."""
+    distance, attitude, heading = result["distance"], result["attitude"], result["yaw"]
+    reduced = {
+        "terms": {"distance_sq": distance ** 2, "trace": result["trace"],
+                  "attitude_sq": attitude ** 2, "yaw_sq": heading ** 2,
+                  "components_sq": result["error_components"] ** 2,
+                  "variances": result["variance_components"]},
+        "rmse": np.sqrt(np.mean(distance ** 2)),
+        "mae": np.mean(distance),
+        "outage_rmse": np.sqrt(np.mean(distance[inside] ** 2)) if inside.any() else None,
+        "attitude_rmse": np.sqrt(np.mean(attitude ** 2)),
+        "attitude_mae": np.mean(attitude),
+        "yaw_rmse": np.sqrt(np.mean(heading ** 2)),
+    }
+    for part in NEES_PARTS:
+        values = result[f"nees_{part}"]
+        valid = ~np.isnan(values)
+        reduced["terms"][f"nees_{part}"] = np.where(valid, values, 0.0)
+        reduced["terms"][f"nees_{part}_count"] = valid.astype(float)
+        reduced[f"anees_{part}"] = np.mean(values[valid]) if valid.any() else np.nan
+        reduced[f"dropped_{part}"] = int(np.sum(~valid))
+    return reduced
+
+
 def run_one(job):
     """Runs one seed of one case, and keeps only what is needed."""
     case_dir, seed = job
     base = (case_dir / "config.yaml").read_text()
+    dt, denied = number(base, "dt"), denied_window(base)
     with tempfile.TemporaryDirectory(prefix="mc_ins3d_") as scratch:
         run_dir = Path(scratch)
         (run_dir / "config.yaml").write_text(re.sub(r"^seed:.*$", f"seed: {seed}", base, flags=re.M))
@@ -168,6 +199,8 @@ def run_one(job):
         data = run_dir / "data"
         _, truth = read_table(data / "truth.csv")
         x_true = truth[:, 1:STATE_DIM + 1]
+        t = np.arange(len(x_true)) * dt
+        inside = (t >= denied[0]) & (t <= denied[1]) if denied else np.zeros(len(t), bool)
 
         estimators, nis = {}, {}
         for prefix, (filter_name, smoother_name) in PAIRS.items():
@@ -176,9 +209,11 @@ def run_one(job):
             for kind, name, file in (("updated", filter_name, "filter"),
                                      ("smoothed", smoother_name, "smoother")):
                 x, P = estimate(data / f"{prefix}{file}.csv", kind)
-                estimators[name] = statistics(x_true, x, P)
-            nis[filter_name] = {sensor: nis_of(data / f"{prefix}{file}.csv", dim)
-                                for sensor, (file, dim) in SENSORS.items()}
+                estimators[name] = reduce_run(statistics(x_true, x, P), inside)
+            nis[filter_name] = {}
+            for sensor, (file, dim) in SENSORS.items():
+                values = nis_of(data / f"{prefix}{file}.csv", dim)
+                nis[filter_name][sensor] = np.mean(values) if len(values) else np.nan
     print(f"  seed {seed} done", flush=True)
     return {"estimators": estimators, "nis": nis}
 
@@ -201,45 +236,55 @@ def verdict(low, high, expected):
     return "consistent"
 
 
+PER_RUN_FIELDS = ["rmse", "mae", "outage_rmse", "attitude_rmse", "attitude_mae", "yaw_rmse"] + \
+                 [f"anees_{part}" for part in NEES_PARTS]
+
+
 def summarise(runs, dt, denied):
-    names = list(runs[0]["estimators"])
-    timesteps = len(runs[0]["estimators"][names[0]]["distance"])
-    t = np.arange(timesteps) * dt
-    inside = (t >= denied[0]) & (t <= denied[1]) if denied else np.zeros(timesteps, bool)
-    summary = {"dt": dt, "runs": len(runs), "timesteps": timesteps,
+    """Averages the reduced runs as they come in, so only one is held at a time."""
+    sums, per_run, dropped, nis, count = {}, {}, {}, {}, 0
+    for run in runs:
+        count += 1
+        for name, reduced in run["estimators"].items():
+            if name not in sums:
+                sums[name] = {field: np.zeros_like(term) for field, term in reduced["terms"].items()}
+                per_run[name] = {field: [] for field in PER_RUN_FIELDS}
+                dropped[name] = dict.fromkeys(NEES_PARTS, 0)
+            for field, term in reduced["terms"].items():
+                sums[name][field] += term
+            for field in PER_RUN_FIELDS:
+                per_run[name][field].append(reduced[field])
+            for part in NEES_PARTS:
+                dropped[name][part] += reduced[f"dropped_{part}"]
+        for filter_name, sensors in run["nis"].items():
+            for sensor, value in sensors.items():
+                nis.setdefault((filter_name, sensor), []).append(value)
+
+    names = list(sums)
+    timesteps = len(sums[names[0]]["distance_sq"])
+    summary = {"dt": dt, "runs": count, "timesteps": timesteps,
                "estimators": names, "denied": denied}
     for name in names:
-        stack = {field: np.stack([run["estimators"][name][field] for run in runs])
-                 for field in runs[0]["estimators"][name]}
-        distance, attitude, heading = stack["distance"], stack["attitude"], stack["yaw"]
+        mean = {field: total / count for field, total in sums[name].items()}
         entry = {
             # per timestep, over the runs
-            "rmse_t": np.sqrt(np.mean(distance ** 2, axis=0)),
-            "sigma_t": np.sqrt(np.mean(stack["trace"], axis=0)),
-            "attitude_rmse_t": np.sqrt(np.mean(attitude ** 2, axis=0)),
-            "yaw_rmse_t": np.sqrt(np.mean(heading ** 2, axis=0)),
+            "rmse_t": np.sqrt(mean["distance_sq"]),
+            "sigma_t": np.sqrt(mean["trace"]),
+            "attitude_rmse_t": np.sqrt(mean["attitude_sq"]),
+            "yaw_rmse_t": np.sqrt(mean["yaw_sq"]),
             # timesteps x 15, per error-state component
-            "component_rmse_t": np.sqrt(np.mean(stack["error_components"] ** 2, axis=0)),
-            "component_sigma_t": np.sqrt(np.mean(stack["variance_components"], axis=0)),
-            # per run, over time
-            "rmse": np.sqrt(np.mean(distance ** 2, axis=1)),
-            "mae": np.mean(distance, axis=1),
-            "outage_rmse": np.sqrt(np.mean(distance[:, inside] ** 2, axis=1)) if denied else None,
-            "attitude_rmse": np.sqrt(np.mean(attitude ** 2, axis=1)),
-            "attitude_mae": np.mean(attitude, axis=1),
-            "yaw_rmse": np.sqrt(np.mean(heading ** 2, axis=1)),
+            "component_rmse_t": np.sqrt(mean["components_sq"]),
+            "component_sigma_t": np.sqrt(mean["variances"]),
         }
+        # per run, over time
+        for field in PER_RUN_FIELDS:
+            entry[field] = None if field == "outage_rmse" and not denied else np.array(per_run[name][field])
         for part in NEES_PARTS:
-            values = stack[f"nees_{part}"]
-            entry[f"nees_{part}_t"] = np.nanmean(values, axis=0)
-            entry[f"anees_{part}"] = np.nanmean(values, axis=1)
-            entry[f"dropped_{part}"] = int(np.sum(np.isnan(values)))
+            with np.errstate(invalid="ignore", divide="ignore"):
+                entry[f"nees_{part}_t"] = sums[name][f"nees_{part}"] / sums[name][f"nees_{part}_count"]
+            entry[f"dropped_{part}"] = dropped[name][part]
         summary[name] = entry
-    summary["nis"] = {
-        (filter_name, sensor): np.array([np.mean(run["nis"][filter_name][sensor])
-                                         if len(run["nis"][filter_name][sensor]) else np.nan
-                                         for run in runs])
-        for filter_name in runs[0]["nis"] for sensor in SENSORS}
+    summary["nis"] = {key: np.array(values) for key, values in nis.items()}
     return summary
 
 
@@ -339,7 +384,7 @@ def main():
                 summary = np.load(summary_path, allow_pickle=True).item()
             else:
                 print(f"{case_dir}: {len(seeds)} runs", flush=True)
-                results = list(pool.map(run_one, [(case_dir, seed) for seed in seeds]))
+                results = pool.map(run_one, [(case_dir, seed) for seed in seeds])
                 summary = summarise(results, number(text, "dt"), denied_window(text))
                 summary["seeds"] = seeds
                 out_dir.mkdir(parents=True, exist_ok=True)

@@ -25,6 +25,7 @@ The .tex files are booktabs tables to \\input in the thesis, the .pdf next to th
 same table compiled on its own for a quick look.
 """
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -67,7 +68,7 @@ SMOOTHERS = ("ERTS", "URTSS", "IEKS")
 TRUTH = "#2B2B2B"
 MUTED = "#8A8984"
 
-WIDTH = 6.3  # inches, about 16 cm, a full text width
+WIDTH = 6.1  # inches, the 155 mm text width of the report
 FONT = 9
 plt.rcParams.update({
     "font.size": FONT, "axes.titlesize": FONT + 0.5, "axes.labelsize": FONT,
@@ -206,7 +207,8 @@ def compile_table(tex, path):
         source.write_text(document)
         subprocess.run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error", source.name],
                        cwd=scratch, check=True, stdout=subprocess.DEVNULL)
-        (Path(scratch) / "table.pdf").replace(path)
+        # a move, not a rename, the scratch folder may be on another file system
+        shutil.move(Path(scratch) / "table.pdf", path)
 
 
 # --- all methods at a glance -----------------------------------------------------------------

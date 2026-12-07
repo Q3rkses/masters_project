@@ -13,11 +13,13 @@ figures/, data/per_run.csv with one row per seed (which records the seeds too),
 and summary.npy with the per-timestep averages, from which --skip-run rebuilds
 the report. summary.npy is 2 to 5 MB per case, so it is not tracked.
 
-usage: monte_carlo_ins_2d.py [--skip-run] [--pdf] [--jobs N] [--runs N] [case_dir ...]
+usage: monte_carlo_ins_2d.py [--skip-run] [--pdf] [--jobs N] [--runs N] [--first-seed S] [case_dir ...]
 
 --runs N runs the seeds 22 up to 22 + N - 1 (default 21, so 22 to 42).
+--first-seed S starts at seed S instead of 22, e.g. --first-seed 42 --runs 1279 for 42 to 1320.
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -35,7 +37,7 @@ from legend_placement import place_legend
 from scipy.stats import chi2, t as student_t
 
 PROJECT = Path(__file__).resolve().parent.parent
-EXECUTABLE = PROJECT / "build" / "kalman_filtering_and_smoothing"
+EXECUTABLE = Path(os.environ.get("KF_EXECUTABLE", PROJECT / "build" / "kalman_filtering_and_smoothing"))
 INS2D = PROJECT / "results" / "INS2D"
 FIRST_SEED = 22
 RUNS = 21  # default, so seeds 22 up to and including 42
@@ -462,7 +464,11 @@ def main():
     if "--runs" in arguments:
         runs = int(arguments[arguments.index("--runs") + 1])
         del arguments[arguments.index("--runs"):arguments.index("--runs") + 2]
-    seeds = list(range(FIRST_SEED, FIRST_SEED + runs))
+    first = FIRST_SEED
+    if "--first-seed" in arguments:
+        first = int(arguments[arguments.index("--first-seed") + 1])
+        del arguments[arguments.index("--first-seed"):arguments.index("--first-seed") + 2]
+    seeds = list(range(first, first + runs))
     arguments = [a for a in arguments if not a.startswith("--")]
 
     cases = find_cases(arguments)

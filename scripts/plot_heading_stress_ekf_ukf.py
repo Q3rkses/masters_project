@@ -42,7 +42,7 @@ TRUTH = "#2B2B2B"
 MUTED = "#8A8984"
 DENIED = "#EFEBE3"
 
-WIDTH = 6.3  # inches, about 16 cm, a full text width
+WIDTH = 6.1  # inches, the 155 mm text width of the report
 FONT = 9
 plt.rcParams.update({
     "font.size": FONT,

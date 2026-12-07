@@ -75,7 +75,7 @@ DENIED = "#EFEBE3"
 DASHED = (0, (4, 2))
 DOTTED = (0, (1.5, 1.5))
 
-WIDTH = 6.3  # inches, about 16 cm, a full text width
+WIDTH = 6.1  # inches, the 155 mm text width of the report
 FONT = 9
 plt.rcParams.update({
     "font.size": FONT, "axes.titlesize": FONT, "axes.labelsize": FONT,
