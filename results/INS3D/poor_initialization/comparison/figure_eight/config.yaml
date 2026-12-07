@@ -32,6 +32,7 @@ lambda_factor: 10.0 # lambda is multiplied by this on a rejection, divided on an
 max_iter: 50 # accepted iterations
 max_rejections: 30 # per iterate
 step_tolerance: 1e-8 # stop when |Δ|_{P_{k|k}} < step_tolerance
+smoother_step_tolerance: 1e-4 # the IEKS stops at a mean step of 1e-4 filter sigma, below that the cost changes by rounding only (1e-12 relative) and the remaining iterations are rejected
 cost_relative_tolerance: 1e-12 # or relative cost decrease below this
 # initial condition of the AUV, the 16D state
 # [x, y, z, u, v, w, q_w, q_x, q_y, q_z, b_ax, b_ay, b_az, b_gx, b_gy, b_gz]

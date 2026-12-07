@@ -57,10 +57,14 @@ private:
 
   /**
    * @brief the negative log posterior of a trajectory, up to a constant
+   * @param Q filled with the process noise covariance of every step at x, so
+   * that solve_linearized can reuse it when it linearizes about x. Each one is
+   * a matrix exponential (Van Loan), the bulk of the smoother's run time.
    */
   double cost(const Trajectory &x, const SmootherConfig &smoother_config,
               const std::vector<Input> &inputs,
-              const std::vector<Sensor> &sensors) const;
+              const std::vector<Sensor> &sensors,
+              std::vector<Eigen::MatrixXd> &Q) const;
 
   /**
    * @brief linearizes the models at x_ref, and solves for the step delta
@@ -70,6 +74,7 @@ private:
    * damped, the damping is a measurement delta_k = 0 with the covariance
    * damping_covariance / lambda
    * @param lambda the damping, 0 for none
+   * @param Q the process noise covariance of every step at x_ref, from cost
    */
   LinearSolution
   solve_linearized(const Trajectory &x_ref,
@@ -77,7 +82,8 @@ private:
                    const std::vector<Input> &inputs,
                    const std::vector<Sensor> &sensors,
                    const std::vector<Eigen::MatrixXd> &damping_covariance,
-                   const double lambda) const;
+                   const double lambda,
+                   const std::vector<Eigen::MatrixXd> &Q) const;
 
   std::shared_ptr<const MotionModel> motion_model_;
   LevenbergMarquardtConfig lm_config_;

@@ -393,7 +393,12 @@ void run_strapdown_ins_2d_estimators(const YAML::Node &config,
     } else if (name == "ieks") {
       const LevenbergMarquardtConfig lm_config = read_lm_config(config);
       IteratedExtendedKalmanFilter iekf(filter_config, lm_config);
-      IteratedExtendedKalmanSmoother ieks(smoother_config, lm_config);
+      // the smoother may stop at a looser step than the filter, its iterations
+      // each run over the whole trajectory
+      LevenbergMarquardtConfig smoother_lm_config = lm_config;
+      smoother_lm_config.step_tolerance =
+          config["smoother_step_tolerance"].as<double>(lm_config.step_tolerance);
+      IteratedExtendedKalmanSmoother ieks(smoother_config, smoother_lm_config);
       write_estimator_run(
           output_dir, "ieks_",
           run_estimator(iekf, ieks, filter_config, smoother_config, inputs,

@@ -21,7 +21,8 @@ IteratedExtendedKalmanSmoother::IteratedExtendedKalmanSmoother(
 
 double IteratedExtendedKalmanSmoother::cost(
     const Trajectory &x, const SmootherConfig &smoother_config,
-    const std::vector<Input> &inputs, const std::vector<Sensor> &sensors) const {
+    const std::vector<Input> &inputs, const std::vector<Sensor> &sensors,
+    std::vector<Eigen::MatrixXd> &Q) const {
   // The cost is the negative log posterior of the whole trajectory, a prior
   // term, a motion term for every transition and a measurement term for every
   // fix. Position has no process noise in the INS models, so Q is singular and
@@ -33,12 +34,13 @@ double IteratedExtendedKalmanSmoother::cost(
       0.5 * prior_residual.dot(smoother_config.P_prior.ldlt().solve(prior_residual));
 
   const int timesteps = inputs.size();
+  Q.resize(timesteps);
   for (int k = 0; k < timesteps; k++) {
     Eigen::VectorXd motion_residual = motion_model_->composition_minus(
         x[k + 1], motion_model_->f(x[k], inputs[k]));
-    Eigen::MatrixXd Q = motion_model_->Q(x[k], inputs[k]);
+    Q[k] = motion_model_->Q(x[k], inputs[k]);
     total += 0.5 * motion_residual.dot(
-                       Q.completeOrthogonalDecomposition().solve(motion_residual));
+                       Q[k].completeOrthogonalDecomposition().solve(motion_residual));
 
     for (const Sensor &sensor : sensors) {
       if (!sensor.due[k]) {
@@ -58,7 +60,7 @@ IteratedExtendedKalmanSmoother::solve_linearized(
     const Trajectory &x_ref, const SmootherConfig &smoother_config,
     const std::vector<Input> &inputs, const std::vector<Sensor> &sensors,
     const std::vector<Eigen::MatrixXd> &damping_covariance,
-    const double lambda) const {
+    const double lambda, const std::vector<Eigen::MatrixXd> &Q) const {
   const int timesteps = inputs.size();
   const int nodes = timesteps + 1;
   const Eigen::MatrixXd I =
@@ -108,8 +110,7 @@ IteratedExtendedKalmanSmoother::solve_linearized(
         motion_model_->f(x_ref[k], inputs[k]), x_ref[node]);
 
     Eigen::VectorXd delta = c + F * solution.delta[k];
-    Eigen::MatrixXd P = F * solution.P[k] * F.transpose() +
-                        motion_model_->Q(x_ref[k], inputs[k]);
+    Eigen::MatrixXd P = F * solution.P[k] * F.transpose() + Q[k];
     delta_predicted[node] = delta;
     P_predicted[node] = P;
 
@@ -162,11 +163,14 @@ SmootherResult IteratedExtendedKalmanSmoother::smooth(
 
   double lambda = lm_config_.lambda_initial;
   int rejections = 0;
-  double current_cost = cost(x, smoother_config, inputs, sensors);
+  // the process noise of every step at x and at the candidate, kept from the
+  // cost so it is computed once per trajectory
+  std::vector<Eigen::MatrixXd> Q, candidate_Q;
+  double current_cost = cost(x, smoother_config, inputs, sensors, Q);
 
   for (int i = 0; i < lm_config_.max_iter; ++i) {
     LinearSolution step = solve_linearized(x, smoother_config, inputs, sensors,
-                                           damping_covariance, lambda);
+                                           damping_covariance, lambda, Q);
 
     Trajectory candidate(nodes);
     double step_norm_squared = 0.0;
@@ -177,12 +181,14 @@ SmootherResult IteratedExtendedKalmanSmoother::smooth(
     }
     // the step in the filter's covariance norm, averaged over the nodes
     double step_norm = std::sqrt(step_norm_squared / nodes);
-    double candidate_cost = cost(candidate, smoother_config, inputs, sensors);
+    double candidate_cost =
+        cost(candidate, smoother_config, inputs, sensors, candidate_Q);
 
     // accept step if cost went down, and trust the linear model more
     if (candidate_cost < current_cost) {
       double relative_decrease = (current_cost - candidate_cost) / current_cost;
       x = candidate;
+      Q.swap(candidate_Q);
       current_cost = candidate_cost;
       lambda = std::max(lambda / lm_config_.lambda_factor, lm_config_.lambda_min);
       rejections = 0;
@@ -210,7 +216,7 @@ SmootherResult IteratedExtendedKalmanSmoother::smooth(
   // The covariance is the undamped one at the final trajectory, otherwise it
   // would be inflated by lambda.
   LinearSolution final_solution = solve_linearized(
-      x, smoother_config, inputs, sensors, damping_covariance, 0.0);
+      x, smoother_config, inputs, sensors, damping_covariance, 0.0, Q);
 
   SmootherResult smoother_result(smoother_config);
   for (int k = 0; k < timesteps; k++) {
