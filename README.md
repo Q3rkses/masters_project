@@ -10,11 +10,7 @@ A place to store code that will be used in my masters pre-project. This Repo wil
 - [x] Standard KF, filtering the trajectory forward
 - [x] RTS smoother, used on the path
 - [x] Plot the results and evaluate filter and smoother consistency (NIS and NEES, single run)
-
-Other interesting tests to perform when writing about results and theory:
-
 - [x] Mis-tune `q` or `r` in the filter while leaving the simulator alone, to show an over- or underconfident filter for contrast
-- [ ] Standard forward-backward smoother, to compare against the RTS smoother
 
 ### Phase 2: sophistication
 
@@ -22,22 +18,21 @@ Other interesting tests to perform when writing about results and theory:
 - [x] Add and experiment with EKF and ERTSS
 - [x] Add a 2D strapdown inertial navigation model to test how the filters deal with real nonlinearities.
 - [x] Add and experiment with UKF and URTSS
-- [ ] Add and experiment with the IEKF and IERTSS
+- [x] Add and experiment with the IEKF and IERTSS
 - [x] Run experiments and document consistency, accuracy and other factors that might be of interest
 
 
 Other interesting tests to perform when writing about results and theory:
 
 - [x] Introduce model mismatch between the filter and the simulator, to show an over- or underconfident filter for contrast
-- [ ] Monte Carlo over seeds for proper consistency bands
+- [x] Monte Carlo over seeds for proper consistency bands
 - [x] Reason about why we can expect or should not expect differences in performance between an Unscented, an Extended or an Iterative variant of a filter/smoother.
 
 ### Phase 3: towards realistic scenarios
 
-- [ ] Implement dynamical AUV model from Fossen
-- [ ] Implement a 3D stapdown INS model
-- [ ] Implement sensor models for the 3D strapdown INS model
-- [ ] Run experiments and document consistency, accuracy and other factors that might be of interest
+- [x] Implement a 3D stapdown INS model from Fossen/Brekke
+- [x] Implement sensor models for the 3D strapdown INS model
+- [x] Run experiments and document consistency, accuracy and other factors that might be of interest
 
 ### Phase 4: Iterative solutions, Graph based solutions, and batch solutions
 
@@ -46,10 +41,6 @@ Other interesting tests to perform when writing about results and theory:
 - [ ] Experiment with GTSAM, a graph based solver
 - [ ] Run experiments and document consistency, accuracy and other factors that might be of interest
 
-### Additions if time allows
-
-- [ ] Experiment with the ESKF and ESRTSS
-- [ ] Experiment with the Stonefish simulator and how to get good data from it
 
 ### Example results
 
@@ -129,5 +120,5 @@ A config names its scenario with the `scenario` key, `strapdown_ins_2d` (the def
 
 Requires Eigen 3, yaml-cpp and a C++20 compiler.
 
-Most of the code is handwritten by myself, the scripts and visualization is done
+Most of the C++ code is handwritten by myself, the scripts and visualization are created
 with a lot of heavy lifting by Anthropics Claude Code.
